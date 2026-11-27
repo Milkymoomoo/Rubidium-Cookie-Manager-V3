@@ -73,7 +73,7 @@ A long log can slow the browser down, because every cookie this browser has seen
 
 **Clear all logs** removes every log entry, including ones with Auto-reject on. That also turns off Auto-reject for those cookies, because the switch is stored as part of the log entry.
 
-Both buttons ask you to confirm, and neither one deletes the cookies that are still stored in the browser. Those stay in the right-hand list. After you clear an entry, it stays out of the log until that cookie is set or changed again. Opening the popup, or restarting the browser, does not put a cleared entry back on its own.
+Both buttons show a confirmation in the log panel, with Confirm and Cancel. Neither one deletes the cookies that are still stored in the browser. Those stay in the right-hand list. After you clear an entry, it stays out of the log until that cookie is set or changed again. Opening the popup, or restarting the browser, does not put a cleared entry back on its own.
 
 ## Troubleshooting
 

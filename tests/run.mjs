@@ -124,8 +124,13 @@ function createChrome({ log = {}, cookies = [] } = {}) {
             settled = true;
             resolve(payload);
           };
+          let keepChannel = false;
           for (const fn of listeners.message) {
-            fn(msg, {}, sendResponse);
+            if (fn(msg, {}, sendResponse) === true) keepChannel = true;
+          }
+          if (!keepChannel && !settled) {
+            settled = true;
+            resolve(undefined);
           }
         });
       }
@@ -180,7 +185,7 @@ function fireStartup(listeners) {
   for (const fn of listeners.startup) fn();
 }
 
-function openPopup(chrome, { confirmValue = true } = {}) {
+function openPopup(chrome) {
   const storageStart = chrome._listeners ? chrome._listeners.storage.length : 0;
   const cookieStart = chrome._listeners ? chrome._listeners.cookiesChanged.length : 0;
   const html = popupHtml.replace(/<script[\s\S]*?<\/script>/g, '');
@@ -198,12 +203,13 @@ function openPopup(chrome, { confirmValue = true } = {}) {
     virtualConsole
   });
   const { window } = dom;
-  const confirms = [];
-  window.chrome = chrome;
-  window.confirm = (message) => {
-    confirms.push(message);
-    return typeof confirmValue === 'function' ? confirmValue(message) : confirmValue;
+  const consoleErrors = [];
+  const nativeError = window.console.error.bind(window.console);
+  window.console.error = (...args) => {
+    consoleErrors.push(args.map(String).join(' '));
+    nativeError(...args);
   };
+  window.chrome = chrome;
   const utilScript = window.document.createElement('script');
   utilScript.textContent = utilSrc;
   window.document.head.appendChild(utilScript);
@@ -213,7 +219,8 @@ function openPopup(chrome, { confirmValue = true } = {}) {
   return {
     window,
     document: window.document,
-    confirms,
+    consoleErrors,
+    scriptErrors,
     close: () => {
       if (chrome._listeners) {
         chrome._listeners.storage.splice(storageStart);
@@ -222,6 +229,31 @@ function openPopup(chrome, { confirmValue = true } = {}) {
       dom.window.close();
     }
   };
+}
+
+function confirmIsOpen(document) {
+  const bar = document.getElementById('log-confirm');
+  return !!bar && bar.hidden === false;
+}
+
+function confirmMessage(document) {
+  return document.getElementById('log-confirm-text')?.textContent || '';
+}
+
+function hijackClearMessage(chrome, behavior) {
+  const inner = chrome.runtime.sendMessage.bind(chrome.runtime);
+  chrome.runtime.sendMessage = (msg) => {
+    if (msg?.type === 'clearLog') {
+      if (behavior === 'undefined') return Promise.resolve(undefined);
+      if (behavior === 'reject') return Promise.reject(new Error('Service worker unavailable'));
+      if (behavior === 'not-ok') return Promise.resolve({ ok: false, error: 'Unknown message' });
+    }
+    return inner(msg);
+  };
+}
+
+function clearConsoleErrors(entries) {
+  return (entries || []).filter((line) => /Error clearing cookie log|Could not clear the cookie log/i.test(line));
 }
 
 async function waitFor(predicate, label, timeoutMs = 1500) {
@@ -286,6 +318,14 @@ async function testManifestAndSyntax() {
   check('popup.html buttons are type=button',
     popupHtml.includes('id="clear-off-logs" type="button"') &&
     popupHtml.includes('id="clear-all-logs" type="button"'));
+  check('popup.html has a hidden inline confirmation bar',
+    popupHtml.includes('id="log-confirm"') &&
+    /id="log-confirm"[^>]*hidden/.test(popupHtml) &&
+    popupHtml.includes('id="log-confirm-ok"') &&
+    popupHtml.includes('id="log-confirm-cancel"') &&
+    popupHtml.includes('Confirm') &&
+    popupHtml.includes('Cancel'));
+  check('popup.js never uses window.confirm', !/window\.confirm/.test(popupSrc));
   check('description is plain English and mentions the log',
     /cookie log/i.test(manifest.description) && !/[A-Za-z]:\\/i.test(manifest.description));
 }
@@ -482,8 +522,8 @@ async function testPopupUi() {
     cookies: [cSession, cPref, cTrack, cKeep]
   });
   loadBackground(chrome);
-  const popup = openPopup(chrome, { confirmValue: true });
-  const { document, window, confirms } = popup;
+  const popup = openPopup(chrome);
+  const { document, window } = popup;
 
   await waitReady(document);
   check('count shows four logged and two auto-rejected',
@@ -502,12 +542,23 @@ async function testPopupUi() {
     document.getElementById('log-count').textContent.includes('1 match'));
 
   document.getElementById('clear-off-logs').click();
+  check('clicking clear off opens an inline confirmation', confirmIsOpen(document));
+  check('confirm text describes clearing entries that are off',
+    /Auto-reject switch is off/i.test(confirmMessage(document)));
+  check('confirm mentions the whole log, not just the search', /whole log/i.test(confirmMessage(document)));
+  check('the log is unchanged until Confirm is clicked',
+    document.getElementById('log-count').textContent.includes('1 match') &&
+    Object.keys(store.cookieLog).length === 4);
+  check('the clear buttons are hidden while the confirmation is open',
+    document.getElementById('log-actions').hidden === true);
+  document.getElementById('log-confirm-ok').click();
   await waitFor(
     () => (document.getElementById('log-count').textContent || '').includes('2 logged · 2 auto-rejected'),
     'clear off to update the count'
   );
-  check('confirm was shown for clear off', confirms.length === 1 && /Auto-reject switch is off/i.test(confirms[0]));
-  check('confirm mentions the whole log, not just the search', /whole log/i.test(confirms[0]));
+  check('the confirmation bar closes after a confirmed clear', confirmIsOpen(document) === false);
+  check('the clear buttons return after a confirmed clear',
+    document.getElementById('log-actions').hidden === false);
   check('clear off still works while a search filter is active',
     document.getElementById('log-count').textContent === '0 match · 2 logged · 2 auto-rejected');
   document.getElementById('log-search').value = '';
@@ -526,21 +577,23 @@ async function testPopupUi() {
 
   // A cancelled confirm must not change anything.
   const beforeCancel = structuredClone(store.cookieLog);
-  const cancelling = openPopup(chrome, { confirmValue: false });
-  await waitReady(cancelling.document);
-  cancelling.document.getElementById('clear-all-logs').click();
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  check('cancelled clear all shows a confirm', cancelling.confirms.length === 1);
+  document.getElementById('clear-all-logs').click();
+  check('clicking clear all opens an inline confirmation', confirmIsOpen(document));
+  check('confirm for clear all mentions turning off Auto-reject',
+    /turns off Auto-reject/i.test(confirmMessage(document)));
+  document.getElementById('log-confirm-cancel').click();
+  check('cancelled confirmation closes the bar', confirmIsOpen(document) === false);
+  check('cancelled confirmation brings the clear buttons back',
+    document.getElementById('log-actions').hidden === false);
   check('cancelled clear all leaves storage unchanged',
     JSON.stringify(store.cookieLog) === JSON.stringify(beforeCancel));
   check('cancelled clear all leaves the list unchanged',
-    cancelling.document.querySelectorAll('.log-item').length === 2);
-  cancelling.close();
+    document.querySelectorAll('.log-item').length === 2);
 
   document.getElementById('clear-all-logs').click();
+  check('confirm can be opened again after a cancel', confirmIsOpen(document));
+  document.getElementById('log-confirm-ok').click();
   await waitFor(() => document.querySelector('.log-empty'), 'clear all to empty the list');
-  check('confirm for clear all mentions turning off Auto-reject',
-    /turns off Auto-reject/i.test(confirms[1] || ''));
   check('clear all shows the empty-log message',
     document.querySelector('.log-empty')?.textContent === 'No cookies have been logged yet.');
   check('count is zero after clear all',
@@ -551,10 +604,12 @@ async function testPopupUi() {
   check('badge hides when no auto-reject entries remain',
     document.getElementById('log-badge').hidden === true);
   check('storage is empty after clear all from the UI', Object.keys(store.cookieLog).length === 0);
+  check('the service-worker clear path logs no clear errors',
+    clearConsoleErrors(popup.consoleErrors).length === 0, popup.consoleErrors.join(' | '));
 
   // Reload the popup against the same storage: it must stay empty.
   popup.close();
-  const reloaded = openPopup(chrome, { confirmValue: true });
+  const reloaded = openPopup(chrome);
   await waitReady(reloaded.document);
   check('reopened popup still has an empty log',
     reloaded.document.querySelector('.log-empty')?.textContent === 'No cookies have been logged yet.' &&
@@ -567,7 +622,7 @@ async function testPopupUi() {
   // New entries still log cleanly after a clear, and the buttons come back.
   const fresh = createChrome({ log: {}, cookies: [] });
   loadBackground(fresh.chrome);
-  const ui = openPopup(fresh.chrome, { confirmValue: true });
+  const ui = openPopup(fresh.chrome);
   await waitReady(ui.document);
   fireCookieChange(fresh.listeners, cSession, false);
   await waitFor(
@@ -591,7 +646,7 @@ async function testExistingBehavior() {
     cookies: [cSession, cTrack]
   });
   loadBackground(chrome);
-  const popup = openPopup(chrome, { confirmValue: true });
+  const popup = openPopup(chrome);
   await waitReady(popup.document);
 
   const sessionRow = [...popup.document.querySelectorAll('.log-item')]
@@ -626,6 +681,60 @@ async function testExistingBehavior() {
   popup.close();
 }
 
+async function testClearFallback() {
+  console.log('\n== Service worker fallback ==');
+
+  async function runFallback(behavior, label) {
+    const log = {
+      [eSession.id]: eSession,
+      [ePref.id]: ePref,
+      [eTrack.id]: eTrack,
+      [eKeep.id]: eKeep
+    };
+    const { chrome, store } = createChrome({
+      log,
+      cookies: [cSession, cPref, cTrack, cKeep]
+    });
+    loadBackground(chrome);
+    hijackClearMessage(chrome, behavior);
+    const popup = openPopup(chrome);
+    await waitReady(popup.document);
+    check(`${label}: the log loaded through the service worker`,
+      popup.document.getElementById('log-count').textContent === '4 logged · 2 auto-rejected');
+
+    popup.document.getElementById('clear-off-logs').click();
+    check(`${label}: confirmation appears before the fallback clear`, confirmIsOpen(popup.document));
+    popup.document.getElementById('log-confirm-ok').click();
+    await waitFor(
+      () => popup.document.querySelectorAll('.log-item').length === 2,
+      `${label}: fallback clear off to update the list`
+    );
+    check(`${label}: clear off keeps only Auto-reject entries`,
+      sameIds(store.cookieLog, [eTrack, eKeep]) &&
+      popup.document.querySelectorAll('.log-item.blocked').length === 2);
+    check(`${label}: count updates after the fallback clear off`,
+      popup.document.getElementById('log-count').textContent === '2 logged · 2 auto-rejected');
+
+    popup.document.getElementById('clear-all-logs').click();
+    popup.document.getElementById('log-confirm-ok').click();
+    await waitFor(
+      () => popup.document.querySelector('.log-empty'),
+      `${label}: fallback clear all to empty the list`
+    );
+    check(`${label}: clear all empties storage through the fallback`,
+      Object.keys(store.cookieLog).length === 0);
+    check(`${label}: the empty-log message is shown`,
+      popup.document.querySelector('.log-empty')?.textContent === 'No cookies have been logged yet.');
+    check(`${label}: logs no clear errors`,
+      clearConsoleErrors(popup.consoleErrors).length === 0, popup.consoleErrors.join(' | '));
+    popup.close();
+  }
+
+  await runFallback('undefined', 'sendMessage returns undefined');
+  await runFallback('reject', 'sendMessage rejects');
+  await runFallback('not-ok', 'sendMessage returns not ok');
+}
+
 async function testNoPersonalDataInSources() {
   console.log('\n== Source hygiene ==');
   const files = fs.readdirSync(EXT).filter((name) => !name.startsWith('.'));
@@ -653,6 +762,7 @@ async function main() {
   await testLargeLog();
   await testPopupUi();
   await testExistingBehavior();
+  await testClearFallback();
   await testNoPersonalDataInSources();
 
   console.log(`\n${passed} passed, ${failed} failed`);

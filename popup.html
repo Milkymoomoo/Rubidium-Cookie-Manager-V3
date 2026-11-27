@@ -13,9 +13,16 @@
         <p class="log-hint">Every cookie that shows up in this browser stays here until you clear it. Auto-reject deletes that cookie and blocks it from coming back while the switch is on.</p>
         <p id="log-count" class="log-count"></p>
         <p id="log-error" class="log-error" hidden></p>
-        <div class="log-actions">
+        <div id="log-actions" class="log-actions">
           <button id="clear-off-logs" type="button" title="Remove every log entry whose Auto-reject switch is off. Entries with Auto-reject on stay, and those cookies stay blocked.">Clear entries that are off</button>
           <button id="clear-all-logs" type="button" title="Remove every log entry, including ones with Auto-reject on. This turns off Auto-reject for those cookies.">Clear all logs</button>
+        </div>
+        <div id="log-confirm" class="log-confirm" hidden role="region" aria-live="polite">
+          <p id="log-confirm-text" class="log-confirm-text"></p>
+          <div class="log-confirm-buttons">
+            <button id="log-confirm-ok" type="button">Confirm</button>
+            <button id="log-confirm-cancel" type="button">Cancel</button>
+          </div>
         </div>
         <input type="text" id="log-search" placeholder="Search by domain or cookie name" autocomplete="off" spellcheck="false">
         <div class="log-columns">

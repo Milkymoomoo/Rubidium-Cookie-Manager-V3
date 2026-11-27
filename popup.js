@@ -53,6 +53,7 @@ function setLogOpen(open) {
   panel.setAttribute('aria-hidden', open ? 'false' : 'true');
   panel.inert = !open;
   doodle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (!open) hideLogConfirm();
   syncDoodle();
 }
 
@@ -179,6 +180,16 @@ function buildLogTitle(entry, live) {
   return lines.join('\n');
 }
 
+const LOG_KEY = 'cookieLog';
+const CLEAR_MESSAGE_TIMEOUT_MS = 800;
+
+let pendingClearMode = null;
+let clearInFlight = false;
+
+function isLogObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
 function logStats() {
   const entries = Object.values(logById).filter(entry => entry && typeof entry === 'object');
   const blockedCount = entries.filter(entry => entry.blocked).length;
@@ -189,49 +200,127 @@ function logStats() {
   };
 }
 
-function syncClearButtons() {
+function setClearButtonsDisabled(disabled) {
   const offBtn = document.getElementById('clear-off-logs');
   const allBtn = document.getElementById('clear-all-logs');
-  if (!offBtn || !allBtn) return;
-  const { total, offCount } = logStats();
-  offBtn.disabled = !logReady || offCount === 0;
-  allBtn.disabled = !logReady || total === 0;
+  if (offBtn) offBtn.disabled = disabled;
+  if (allBtn) allBtn.disabled = disabled;
 }
 
-async function requestClearLog(mode) {
+function syncClearButtons() {
+  if (clearInFlight) {
+    setClearButtonsDisabled(true);
+    return;
+  }
+  const { total, offCount } = logStats();
+  const offBtn = document.getElementById('clear-off-logs');
+  const allBtn = document.getElementById('clear-all-logs');
+  if (offBtn) offBtn.disabled = !logReady || offCount === 0;
+  if (allBtn) allBtn.disabled = !logReady || total === 0;
+}
+
+function hideLogConfirm() {
+  pendingClearMode = null;
+  const bar = document.getElementById('log-confirm');
+  const actions = document.getElementById('log-actions');
+  if (bar) bar.hidden = true;
+  if (actions) actions.hidden = false;
+  syncClearButtons();
+}
+
+function showLogConfirm(mode) {
   const { total, blockedCount, offCount } = logStats();
+  let text = '';
   if (mode === 'off') {
     if (offCount === 0) return;
-    const confirmed = window.confirm(
-      'Remove every log entry whose Auto-reject switch is off? ' +
+    text = 'Remove every log entry whose Auto-reject switch is off? ' +
       'Entries with Auto-reject on will stay, and those cookies will still be blocked. ' +
-      'This looks at the whole log, not just the current search. This cannot be undone.'
-    );
-    if (!confirmed) return;
+      'This looks at the whole log, not just the current search. This cannot be undone.';
   } else if (mode === 'all') {
     if (total === 0) return;
     const autoNote = blockedCount
       ? ' This also turns off Auto-reject for those cookies.'
       : '';
-    const confirmed = window.confirm(
-      'Remove every entry from the cookie log?' + autoNote + ' This cannot be undone.'
-    );
-    if (!confirmed) return;
+    text = 'Remove every entry from the cookie log?' + autoNote + ' This cannot be undone.';
   } else {
     return;
   }
 
-  const offBtn = document.getElementById('clear-off-logs');
-  const allBtn = document.getElementById('clear-all-logs');
-  if (offBtn) offBtn.disabled = true;
-  if (allBtn) allBtn.disabled = true;
+  pendingClearMode = mode;
+  const bar = document.getElementById('log-confirm');
+  const textEl = document.getElementById('log-confirm-text');
+  const actions = document.getElementById('log-actions');
+  if (textEl) textEl.textContent = text;
+  if (actions) actions.hidden = true;
+  if (bar) {
+    bar.hidden = false;
+    const ok = document.getElementById('log-confirm-ok');
+    if (ok) ok.focus();
+  }
+}
+
+function applyClearToLog(log, mode) {
+  if (mode === 'all') return {};
+  if (mode !== 'off') throw new Error('Unknown clear mode');
+  const source = isLogObject(log) ? log : {};
+  const kept = {};
+  Object.keys(source).forEach(id => {
+    const entry = source[id];
+    if (entry && typeof entry === 'object' && entry.blocked) {
+      kept[id] = entry;
+    }
+  });
+  return kept;
+}
+
+async function clearLogViaStorage(mode) {
+  const data = await chrome.storage.local.get(LOG_KEY);
+  const current = isLogObject(data[LOG_KEY]) ? data[LOG_KEY] : {};
+  const kept = applyClearToLog(current, mode);
+  await chrome.storage.local.set({ [LOG_KEY]: kept });
+  return kept;
+}
+
+function withTimeout(promise, ms, message) {
+  let timer = 0;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function requestClearFromServiceWorker(mode) {
+  if (!chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') return null;
+  try {
+    const response = await withTimeout(
+      chrome.runtime.sendMessage({ type: 'clearLog', mode }),
+      CLEAR_MESSAGE_TIMEOUT_MS,
+      'Timed out waiting for the service worker'
+    );
+    if (!response?.ok) return null;
+    return isLogObject(response.log) ? response.log : {};
+  } catch (error) {
+    return null;
+  }
+}
+
+async function requestClearLog(mode) {
+  if (mode !== 'off' && mode !== 'all') return;
+  const { total, offCount } = logStats();
+  if (mode === 'off' && offCount === 0) return;
+  if (mode === 'all' && total === 0) return;
+  if (clearInFlight) return;
+
+  clearInFlight = true;
+  hideLogConfirm();
+  setClearButtonsDisabled(true);
 
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'clearLog', mode });
-    if (!response?.ok) throw new Error(response?.error || 'Could not clear the cookie log');
-    logById = response.log && typeof response.log === 'object' && !Array.isArray(response.log)
-      ? response.log
-      : {};
+    let log = await requestClearFromServiceWorker(mode);
+    if (log == null) {
+      log = await clearLogViaStorage(mode);
+    }
+    logById = log;
     logReady = true;
     showLogError('');
     renderLog();
@@ -239,7 +328,25 @@ async function requestClearLog(mode) {
     console.error('Error clearing cookie log:', error);
     showLogError('Could not clear the cookie log. Reload the extension and try again.');
     syncClearButtons();
+  } finally {
+    clearInFlight = false;
+    syncClearButtons();
   }
+}
+
+function askToClearLog(mode) {
+  if (clearInFlight) return;
+  showLogConfirm(mode);
+}
+
+function onLogConfirmOk() {
+  const mode = pendingClearMode;
+  if (!mode) return;
+  requestClearLog(mode);
+}
+
+function onLogConfirmCancel() {
+  hideLogConfirm();
 }
 
 function renderLog() {
@@ -482,12 +589,15 @@ function initPopup() {
   document.getElementById('delete-all').addEventListener('click', deleteAllCookies);
 
   document.getElementById('clear-off-logs').addEventListener('click', () => {
-    requestClearLog('off');
+    askToClearLog('off');
   });
 
   document.getElementById('clear-all-logs').addEventListener('click', () => {
-    requestClearLog('all');
+    askToClearLog('all');
   });
+
+  document.getElementById('log-confirm-ok').addEventListener('click', onLogConfirmOk);
+  document.getElementById('log-confirm-cancel').addEventListener('click', onLogConfirmCancel);
 
   document.getElementById('cookie-list').addEventListener('change', handleSelectAll);
   document.getElementById('log-list').addEventListener('change', onLogToggle);
