@@ -1,0 +1,378 @@
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  --main-width: 400px;
+  --doodle-width: 36px;
+  --log-width: 364px;
+}
+
+body {
+  background-color: #1e1e1e;
+  color: #ffffff;
+  font-family: Arial, sans-serif;
+  margin: 0;
+  padding: 0;
+  width: calc(var(--doodle-width) + var(--main-width));
+  overflow-x: hidden;
+  transition: width 0.28s ease;
+}
+
+body.log-open {
+  width: calc(var(--log-width) + var(--doodle-width) + var(--main-width));
+}
+
+#app {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+}
+
+h1 {
+  text-align: center;
+  color: #ffffff;
+  font-size: 22px;
+  margin: 8px 0 12px;
+}
+
+h2 {
+  text-align: center;
+  color: #ffffff;
+  font-size: 16px;
+  margin: 0 0 6px;
+}
+
+#search,
+#log-search {
+  width: 100%;
+  padding: 8px;
+  margin-bottom: 10px;
+  background-color: #333;
+  color: #fff;
+  border: none;
+  box-sizing: border-box;
+}
+
+#cookie-list,
+#log-list {
+  max-height: 300px;
+  overflow-y: auto;
+  scrollbar-color: #555 transparent;
+}
+
+#cookie-list {
+  margin-bottom: 10px;
+}
+
+h3 {
+  color: #ddd;
+  margin: 10px 0 5px;
+  padding: 0;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+}
+
+h3 input[type="checkbox"] {
+  margin-right: 10px;
+}
+
+.cookie-item {
+  display: flex;
+  align-items: center;
+  padding: 5px 5px 5px 20px;
+  border-bottom: 1px solid #333;
+}
+
+.cookie-item input[type="checkbox"] {
+  margin-right: 10px;
+}
+
+.cookie-item span {
+  flex-grow: 1;
+  word-break: break-all;
+  cursor: help;
+}
+
+#main-panel {
+  width: var(--main-width);
+  flex: 0 0 var(--main-width);
+  padding: 10px;
+  background: #1e1e1e;
+}
+
+#log-panel {
+  width: 0;
+  flex: 0 0 0px;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  justify-content: flex-end;
+  background: #252525;
+  transition: width 0.28s ease, flex-basis 0.28s ease;
+}
+
+body.log-open #log-panel {
+  width: var(--log-width);
+  flex-basis: var(--log-width);
+}
+
+.log-inner {
+  width: var(--log-width);
+  flex: 0 0 var(--log-width);
+  padding: 10px 12px 10px 12px;
+}
+
+.log-hint,
+.log-count {
+  margin: 0 0 8px;
+  color: #aaa;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.log-count {
+  color: #8d8d8d;
+}
+
+.log-error {
+  margin: 0 0 8px;
+  color: #e7a1a1;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.log-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.log-actions button {
+  flex: 1 1 140px;
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+button:disabled:hover {
+  background-color: #333;
+}
+
+.log-columns {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #888;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.log-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 2px 5px 12px;
+  border-bottom: 1px solid #333;
+}
+
+.log-item.blocked {
+  box-shadow: inset 3px 0 0 #a33b3b;
+}
+
+.log-item.absent .log-name {
+  color: #b5b5b5;
+}
+
+.log-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.log-name {
+  display: block;
+  word-break: break-all;
+  cursor: help;
+}
+
+.log-meta {
+  display: block;
+  color: #8d8d8d;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.log-empty {
+  color: #aaa;
+  font-size: 13px;
+  margin: 8px 4px;
+}
+
+.switch {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.switch input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.switch .slider {
+  position: absolute;
+  inset: 0;
+  background: #555;
+  border-radius: 999px;
+  pointer-events: none;
+  transition: background 0.15s ease;
+}
+
+.switch .slider::after {
+  content: '';
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 2px;
+  top: 2px;
+  background: #fff;
+  border-radius: 50%;
+  transition: transform 0.15s ease;
+}
+
+.switch input:checked + .slider {
+  background: #a33b3b;
+}
+
+.switch input:checked + .slider::after {
+  transform: translateX(16px);
+}
+
+.switch input:focus-visible + .slider {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+#log-doodle {
+  width: var(--doodle-width);
+  flex: 0 0 var(--doodle-width);
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 0;
+  border: none;
+  border-left: 1px solid #3f3f3f;
+  border-right: 1px solid #111;
+  border-radius: 0;
+  background: #2c2c2c;
+  color: #f2f2f2;
+  cursor: pointer;
+}
+
+#log-doodle:hover,
+body.log-open #log-doodle {
+  background: #3a3a3a;
+}
+
+#log-doodle:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: -2px;
+}
+
+.doodle-cookie {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 30% 35%, #5a3a22 1.6px, transparent 2px),
+    radial-gradient(circle at 68% 38%, #5a3a22 1.6px, transparent 2px),
+    radial-gradient(circle at 42% 68%, #5a3a22 1.6px, transparent 2px),
+    #d4a574;
+  box-shadow: inset 0 0 0 1px #a67c52;
+}
+
+.doodle-label {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  letter-spacing: 0.16em;
+  font-size: 12px;
+  font-weight: bold;
+  text-transform: uppercase;
+}
+
+.doodle-badge {
+  display: inline-block;
+  min-width: 16px;
+  padding: 1px 3px;
+  border-radius: 8px;
+  background: #a33b3b;
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.doodle-badge[hidden] {
+  display: none;
+}
+
+.doodle-arrow {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-top: 2px solid #f2f2f2;
+  border-left: 2px solid #f2f2f2;
+  transform: rotate(-45deg);
+  transition: transform 0.28s ease;
+}
+
+body.log-open .doodle-arrow {
+  transform: rotate(135deg);
+}
+
+button {
+  background-color: #333;
+  color: #ffffff;
+  border: none;
+  padding: 8px 12px;
+  margin: 5px;
+  cursor: pointer;
+}
+
+button:hover {
+  background-color: #444;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body,
+  #log-panel,
+  .doodle-arrow,
+  .switch .slider,
+  .switch .slider::after {
+    transition: none;
+  }
+}

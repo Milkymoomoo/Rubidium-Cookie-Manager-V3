@@ -1,0 +1,13 @@
+{
+  "name": "rubidium-cookie-manager-v3",
+  "version": "1.3.0",
+  "private": true,
+  "description": "Manifest V3 cookie manager for Brave and Chrome, with a cookie log, Auto-reject, and log-clearing controls.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node tests/run.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}
