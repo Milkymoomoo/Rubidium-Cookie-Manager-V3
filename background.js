@@ -43,18 +43,6 @@ function upsert(log, cookie, countSet) {
   return log[id];
 }
 
-async function getAllCookies() {
-  try {
-    const stores = await chrome.cookies.getAllCookieStores();
-    if (!stores || stores.length === 0) return await chrome.cookies.getAll({});
-    const groups = await Promise.all(stores.map(store => chrome.cookies.getAll({ storeId: store.id })));
-    return groups.flat();
-  } catch (error) {
-    console.error('Error listing cookie stores:', error);
-    return await chrome.cookies.getAll({});
-  }
-}
-
 async function removeCookie(cookie) {
   const details = removalDetails(cookie);
   if (!details) return;

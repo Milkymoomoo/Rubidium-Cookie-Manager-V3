@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Rubidium Cookie Manager",
-  "version": "1.3",
-  "description": "Select and delete cookies. The cookie log records every cookie this browser has seen, with Auto-reject and buttons to clear the log.",
+  "version": "1.4",
+  "description": "Select and delete cookies. The left-hand cookie log is the gate, with Auto-reject and buttons to clear the log. The right-hand list shows every cookie currently stored in this browser.",
   "permissions": [
     "cookies",
     "storage"

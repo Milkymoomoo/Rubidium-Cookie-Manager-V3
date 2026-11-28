@@ -35,7 +35,9 @@ function cookieId(cookie) {
   ]);
 }
 
-// Domain cookies are stored as ".example.com". The removal URL has to use a real host.
+// Domain cookies are stored as ".example.com". The removal URL has to use a
+// real host, with no leading dot. Host-only cookies already use a bare host
+// such as "www.example.com"; both forms become the same kind of URL here.
 function buildCookieUrl(cookie) {
   const host = String(cookie.domain || '').replace(/^\./, '');
   if (!host) return '';
@@ -55,4 +57,82 @@ function removalDetails(cookie) {
     details.partitionKey = cookie.partitionKey;
   }
   return details;
+}
+
+function isUsableCookie(cookie) {
+  return !!cookie && cookie.domain != null && cookie.name != null;
+}
+
+function dedupeCookies(cookies) {
+  const seen = new Set();
+  const unique = [];
+  for (const cookie of cookies) {
+    if (!isUsableCookie(cookie)) continue;
+    const id = cookieId(cookie);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    unique.push(cookie);
+  }
+  return unique;
+}
+
+function storeIdsFrom(stores) {
+  if (!Array.isArray(stores) || stores.length === 0) return [];
+  const ids = [];
+  const seen = new Set();
+  for (const store of stores) {
+    const id = store?.id;
+    if (id == null || id === '' || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+function listingFilters(storeIds) {
+  const filters = [];
+  const bases = storeIds.length ? storeIds.map((storeId) => ({ storeId })) : [{}];
+  for (const base of bases) {
+    filters.push({ ...base });
+    // Chrome 119+ and recent Brave: an empty partitionKey lists every
+    // partition. Some builds also return unpartitioned cookies here; others
+    // reject the call. The results are merged and de-duplicated either way.
+    filters.push({ ...base, partitionKey: {} });
+  }
+  // A store-less pass covers a missed or empty store list.
+  if (storeIds.length) {
+    filters.push({});
+    filters.push({ partitionKey: {} });
+  }
+  return filters;
+}
+
+// List every cookie the browser will tell this extension about: every store,
+// and partitioned cookies when the cookies API supports partitionKey.
+async function getAllCookies() {
+  let stores = [];
+  try {
+    stores = await chrome.cookies.getAllCookieStores();
+  } catch (error) {
+    console.error('Error listing cookie stores:', error);
+  }
+
+  const results = await Promise.allSettled(
+    listingFilters(storeIdsFrom(stores)).map((filter) => chrome.cookies.getAll(filter))
+  );
+
+  const collected = [];
+  for (const result of results) {
+    if (result.status === 'fulfilled' && Array.isArray(result.value)) {
+      collected.push(...result.value);
+    } else if (result.status === 'rejected' && result.reason) {
+      // Unsupported partitionKey filters are expected on older browsers.
+      // Other listing failures still leave any cookies already collected.
+      if (!/partition/i.test(String(result.reason))) {
+        console.error('Error listing cookies:', result.reason);
+      }
+    }
+  }
+
+  return dedupeCookies(collected);
 }

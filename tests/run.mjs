@@ -91,20 +91,61 @@ function createChrome({ log = {}, cookies = [] } = {}) {
     },
     cookies: {
       async getAll(filter = {}) {
-        return jar.filter((cookie) => !filter.storeId || cookie.storeId === filter.storeId);
+        // Mirror Chromium: no storeId means the current store, modelled as "0";
+        // partitioned cookies are omitted unless partitionKey is in the filter.
+        // An empty partitionKey object means every partition, plus unpartitioned
+        // cookies, matching Chrome 119+ / recent Brave.
+        const filterStore = Object.prototype.hasOwnProperty.call(filter, 'storeId')
+          ? filter.storeId
+          : '0';
+        const hasPartitionFilter = Object.prototype.hasOwnProperty.call(filter, 'partitionKey');
+        const partitionFilter = hasPartitionFilter ? filter.partitionKey : null;
+        return jar.filter((cookie) => {
+          const storeId = cookie.storeId || '0';
+          if (filterStore && storeId !== filterStore) return false;
+          const partitioned = !!utils.normalizePartition(cookie.partitionKey);
+          if (!hasPartitionFilter) return !partitioned;
+          if (partitionFilter && typeof partitionFilter === 'object' && partitionFilter.topLevelSite) {
+            const top = utils.normalizePartition(cookie.partitionKey)?.topLevelSite;
+            return top === partitionFilter.topLevelSite;
+          }
+          return true;
+        });
       },
       async getAllCookieStores() {
-        return [{ id: '0' }];
+        const ids = new Set(jar.map((cookie) => cookie.storeId || '0'));
+        if (ids.size === 0) ids.add('0');
+        return [...ids].map((id) => ({ id }));
       },
       async remove(details) {
-        const host = String(details.url || '').replace(/^https?:\/\//, '').split('/')[0];
+        let url;
+        try {
+          url = new URL(details.url);
+        } catch (error) {
+          return { url: details.url, name: details.name, removed: false };
+        }
+        const host = url.hostname;
+        const path = url.pathname || '/';
+        const wantPart = details.partitionKey
+          ? JSON.stringify(utils.normalizePartition(details.partitionKey))
+          : null;
         const before = jar.length;
         for (let i = jar.length - 1; i >= 0; i -= 1) {
           const cookie = jar[i];
           const cookieHost = String(cookie.domain || '').replace(/^\./, '');
-          if (cookie.name === details.name && cookieHost === host) {
-            jar.splice(i, 1);
+          const cookiePath = cookie.path || '/';
+          if (cookie.name !== details.name) continue;
+          if (cookieHost !== host) continue;
+          if (cookiePath !== path) continue;
+          if (details.storeId && (cookie.storeId || '0') !== details.storeId) continue;
+          const havePart = JSON.stringify(utils.normalizePartition(cookie.partitionKey));
+          if (wantPart) {
+            if (havePart !== wantPart) continue;
+          } else if (utils.normalizePartition(cookie.partitionKey)) {
+            continue;
           }
+          if (cookie.secure && url.protocol !== 'https:') continue;
+          jar.splice(i, 1);
         }
         return { url: details.url, name: details.name, removed: jar.length !== before };
       },
@@ -308,7 +349,7 @@ const eKeep = makeEntry(cKeep, { blocked: true, seenCount: 3 });
 async function testManifestAndSyntax() {
   console.log('\n== Manifest and syntax ==');
   check('manifest_version is 3', manifest.manifest_version === 3);
-  check('version is 1.3', manifest.version === '1.3');
+  check('version is 1.4', manifest.version === '1.4');
   check('cookies permission', manifest.permissions.includes('cookies'));
   check('storage permission', manifest.permissions.includes('storage'));
   check('service worker is background.js', manifest.background?.service_worker === 'background.js');
@@ -735,6 +776,123 @@ async function testClearFallback() {
   await runFallback('not-ok', 'sendMessage returns not ok');
 }
 
+
+async function testCookieUrlsAndListingHelpers() {
+  console.log('\n== Cookie URLs, partitions, and live listing ==');
+
+  const domainCookie = makeCookie({ name: 'sid', domain: '.example.com', path: '/', secure: true, storeId: '0' });
+  const hostOnly = makeCookie({ name: 'host_pref', domain: 'www.example.com', path: '/account', secure: false, storeId: '0' });
+  const partitioned = makeCookie({
+    name: 'chips',
+    domain: '.cdn.example.net',
+    path: '/',
+    secure: true,
+    storeId: '0',
+    partitionKey: { topLevelSite: 'https://news.example.net', hasCrossSiteAncestor: true }
+  });
+  const otherStore = makeCookie({ name: 'profile', domain: '.example.com', path: '/', secure: true, storeId: '1' });
+
+  const domainDetails = utils.removalDetails(domainCookie);
+  const hostDetails = utils.removalDetails(hostOnly);
+  const partDetails = utils.removalDetails(partitioned);
+  const otherDetails = utils.removalDetails(otherStore);
+
+  check('domain cookie URL strips the leading dot and uses https',
+    domainDetails.url === 'https://example.com/' && domainDetails.name === 'sid' && domainDetails.storeId === '0');
+  check('host-only cookie URL keeps the bare host, http, and path',
+    hostDetails.url === 'http://www.example.com/account' && !hostDetails.url.includes('.www.'));
+  check('partitioned cookie removal keeps the partitionKey',
+    partDetails.partitionKey?.topLevelSite === 'https://news.example.net' &&
+    partDetails.partitionKey?.hasCrossSiteAncestor === true);
+  check('cookie ids differ across store and partition',
+    utils.cookieId(domainCookie) !== utils.cookieId(otherStore) &&
+    utils.cookieId(domainCookie) !== utils.cookieId(partitioned));
+
+  const allowed = makeCookie({ name: 'allowed', domain: '.shop.example.org', secure: false });
+  const blocked = makeCookie({ name: 'tracker', domain: '.ads.example.net' });
+  const blockedEntry = makeEntry(blocked, { blocked: true, seenCount: 2 });
+
+  const { chrome, store, jar, listeners } = createChrome({
+    log: { [blockedEntry.id]: blockedEntry },
+    cookies: [allowed, blocked, hostOnly, partitioned, otherStore]
+  });
+  loadBackground(chrome);
+
+  const listed = await getLog(chrome);
+  check('blocked cookie is removed by the left-side gate',
+    !jar.some((cookie) => cookie.name === 'tracker'));
+  check('allowed cookie is left in the jar',
+    jar.some((cookie) => cookie.name === 'allowed'));
+  check('partitioned and other-store cookies are left in the jar',
+    jar.some((cookie) => cookie.name === 'chips') && jar.some((cookie) => cookie.name === 'profile'));
+  check('the blocked cookie stays in the log', listed[blockedEntry.id]?.blocked === true);
+  check('getLog does not add unblocked live cookies that were never logged',
+    !listed[utils.cookieId(allowed)] && !listed[utils.cookieId(hostOnly)]);
+
+  // A newly set allowed cookie must persist and be logged with Auto-reject off.
+  const fresh = makeCookie({ name: 'fresh', domain: '.shop.example.org', value: 'ok', secure: false });
+  jar.push(fresh);
+  fireCookieChange(listeners, fresh, false);
+  await waitFor(() => store.cookieLog[utils.cookieId(fresh)], 'new allowed cookie to be logged');
+  check('a new allowed cookie stays in the jar', jar.some((cookie) => cookie.name === 'fresh'));
+  check('a new allowed cookie is logged with Auto-reject off',
+    store.cookieLog[utils.cookieId(fresh)]?.blocked === false);
+
+  const popup = openPopup(chrome);
+  await waitReady(popup.document);
+
+  const names = [...popup.document.querySelectorAll('.cookie-item span')].map((el) => el.textContent);
+  const itemCount = popup.document.querySelectorAll('.cookie-item').length;
+  check('right-hand list shows allowed, host-only, partitioned, other-store, and new cookies',
+    itemCount >= 5 &&
+    names.some((name) => name.includes('allowed')) &&
+    names.some((name) => name.includes('host_pref')) &&
+    names.some((name) => name.includes('chips')) &&
+    names.some((name) => name.includes('profile')) &&
+    names.some((name) => name.includes('fresh')));
+  check('right-hand list does not show the blocked cookie',
+    !names.some((name) => name.includes('tracker')));
+
+  // Manual delete of the host-only cookie must use the correct URL and leave others.
+  const hostBox = [...popup.document.querySelectorAll('.cookie-item')].find((row) =>
+    row.querySelector('span')?.textContent.includes('host_pref')
+  )?.querySelector('input[type="checkbox"]');
+  check('host-only cookie has a delete checkbox with a removal URL',
+    !!hostBox && JSON.parse(hostBox.value).url === 'http://www.example.com/account');
+  hostBox.checked = true;
+  popup.document.getElementById('delete-selected').click();
+  await waitFor(
+    () => !jar.some((cookie) => cookie.name === 'host_pref'),
+    'manual delete of the host-only cookie'
+  );
+  check('manual delete removes only the selected host-only cookie',
+    !jar.some((cookie) => cookie.name === 'host_pref') &&
+    jar.some((cookie) => cookie.name === 'allowed') &&
+    jar.some((cookie) => cookie.name === 'chips') &&
+    jar.some((cookie) => cookie.name === 'profile') &&
+    jar.some((cookie) => cookie.name === 'fresh'));
+
+  await waitFor(() => {
+    const live = [...popup.document.querySelectorAll('.cookie-item span')].map((el) => el.textContent);
+    return !live.some((name) => name.includes('host_pref'));
+  }, 'right-hand list to drop the deleted cookie');
+
+  const beforeClear = jar.map((cookie) => `${cookie.storeId}:${cookie.name}`).sort().join(',');
+  popup.document.getElementById('clear-all-logs').click();
+  popup.document.getElementById('log-confirm-ok').click();
+  await waitFor(() => popup.document.querySelector('.log-empty'), 'clear all logs to empty the left panel');
+  const afterClear = jar.map((cookie) => `${cookie.storeId}:${cookie.name}`).sort().join(',');
+  check('clearing the log does not delete cookies still stored in the browser', afterClear === beforeClear);
+
+  const stillListed = [...popup.document.querySelectorAll('.cookie-item span')].map((el) => el.textContent);
+  check('right-hand list still shows stored cookies after the log is cleared',
+    stillListed.some((name) => name.includes('allowed')) &&
+    stillListed.some((name) => name.includes('chips')) &&
+    stillListed.some((name) => name.includes('profile')) &&
+    stillListed.some((name) => name.includes('fresh')));
+  popup.close();
+}
+
 async function testNoPersonalDataInSources() {
   console.log('\n== Source hygiene ==');
   const files = fs.readdirSync(EXT).filter((name) => !name.startsWith('.'));
@@ -754,7 +912,7 @@ async function testNoPersonalDataInSources() {
 }
 
 async function main() {
-  console.log('Rubidium Cookie Manager 1.3 — verification suite');
+  console.log('Rubidium Cookie Manager 1.4 — verification suite');
   await testManifestAndSyntax();
   await testClearOffAndAll();
   await testEdgeCases();
@@ -763,6 +921,7 @@ async function main() {
   await testPopupUi();
   await testExistingBehavior();
   await testClearFallback();
+  await testCookieUrlsAndListingHelpers();
   await testNoPersonalDataInSources();
 
   console.log(`\n${passed} passed, ${failed} failed`);

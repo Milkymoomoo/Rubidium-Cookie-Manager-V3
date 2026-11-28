@@ -59,7 +59,7 @@ function setLogOpen(open) {
 
 async function loadCookies() {
   try {
-    allCookies = await chrome.cookies.getAll({});
+    allCookies = await getAllCookies();
   } catch (error) {
     console.error('Error loading cookies:', error);
     allCookies = [];
@@ -550,7 +550,7 @@ async function deleteSelectedCookies() {
 
 async function deleteAllCookies() {
   try {
-    const cookies = await chrome.cookies.getAll({});
+    const cookies = await getAllCookies();
     const deletePromises = cookies.map(cookie => {
       const details = removalDetails(cookie);
       return details ? chrome.cookies.remove(details) : null;
